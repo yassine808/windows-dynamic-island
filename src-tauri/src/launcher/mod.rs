@@ -15,6 +15,7 @@ mod config;
 mod files;
 mod flow;
 mod history;
+mod hotkey;
 mod items;
 mod menu;
 mod platform;
@@ -49,7 +50,6 @@ struct Inner {
     loader: config::Loader,
     apps: Vec<apps::App>,
     applets: Vec<apps::Applet>,
-    recent: Vec<String>,
     history: history::History,
     files: files::FileSearch,
     instant_rows: Vec<Item>,
@@ -184,13 +184,7 @@ fn row_of(uid: u64, it: &Item) -> Row {
 impl State {
     /// Sort, de-duplicate and hand out action ids for the current row set.
     fn merge(g: &mut Inner) -> Vec<Row> {
-        let q = g.query.clone();
         let mut all: Vec<Item> = g.instant_rows.iter().chain(g.file_rows.iter()).cloned().collect();
-        if g.mode == sources::Mode::Normal {
-            for it in &mut all {
-                it.score += g.history.boost(&q, &it.key);
-            }
-        }
         all.sort_by(|a, b| b.score.cmp(&a.score));
         let mut seen = std::collections::HashSet::new();
         all.retain(|it| it.key.is_empty() || seen.insert(it.key.clone()));
@@ -226,15 +220,8 @@ impl State {
         let (instant, want_files) = sources::instant(q, &ctx, overlay_hwnd());
         g.instant_rows = instant;
         if g.mode == sources::Mode::Recent {
-            // Pins first, then the most used and recent files.
+            // Pinned results only: recent items and usage history are never shown.
             let mut rows = g.history.pins();
-            if g.cfg.show_recent {
-                for r in g.history.top(5).into_iter().chain(sources::recent_items(&g.recent)) {
-                    if !rows.iter().any(|x| x.key == r.key) {
-                        rows.push(r);
-                    }
-                }
-            }
             rows.truncate(g.cfg.max_recent.clamp(3, 14));
             for (i, r) in rows.iter_mut().enumerate() {
                 r.score = 1000 - i as i32;
@@ -323,7 +310,6 @@ impl State {
             Internal::ClearRecent => {
                 g.history.clear();
                 g.history.save();
-                g.recent.clear();
                 ActReply { refresh: true, ..ActReply::default() }
             }
         }
@@ -339,7 +325,6 @@ impl State {
         }
         g.confirm_key = None;
         let hwnd = overlay_hwnd();
-        let q = g.query.clone();
         let mut out = ActReply::default();
         match &it.action {
             Action::Open(target) => {
@@ -380,10 +365,6 @@ impl State {
                 }
             }
         }
-        if !matches!(it.action, Action::Window(_) | Action::Heimdall(_) | Action::Note(_)) {
-            g.history.record(&q, &it);
-        }
-        g.history.save();
         out.close = true;
         out
     }
@@ -462,7 +443,6 @@ impl State {
     fn action(&self, uid: u64, act: &str) -> ActReply {
         let mut g = self.inner.lock().unwrap();
         let Some(it) = g.by_uid.get(&uid).cloned() else { return ActReply::default() };
-        let q = g.query.clone();
         let path = it.path.clone();
         let target = path.clone().or_else(|| if let Action::Open(t) = &it.action { Some(t.clone()) } else { None });
         let mut out = ActReply::default();
@@ -475,8 +455,6 @@ impl State {
             "admin" => {
                 if let Some(t) = &target {
                     actions::open_async(t, true);
-                    g.history.record(&q, &it);
-                    g.history.save();
                     out.close = true;
                 }
             }
@@ -548,16 +526,15 @@ pub fn init(app: AppHandle) -> Shared {
     let mut loader = config::Loader::new();
     let cfg = loader.poll().unwrap_or_default();
     let history = history::History::load();
-    let cleared = history.cleared;
     let (files, rx) = files::FileSearch::start();
     let shell = shell::Worker::spawn();
+    hotkey::start(app.clone());
     let state = Arc::new(State {
         inner: Mutex::new(Inner {
             cfg,
             loader,
             apps: Vec::new(),
             applets: Vec::new(),
-            recent: Vec::new(),
             history,
             files,
             instant_rows: Vec::new(),
@@ -577,19 +554,17 @@ pub fn init(app: AppHandle) -> Shared {
         app,
     });
 
-    // Start-menu apps and Windows' recent files: one slow shell pass off the
-    // UI thread, then the page refreshes itself from the event.
+    // Start-menu apps and applets: one slow shell pass off the UI thread,
+    // then the page refreshes itself from the event. Recent files are never read or shown.
     let s = state.clone();
     std::thread::Builder::new()
         .name("launcher-apps".into())
         .spawn(move || {
             let (a, b) = shell::apps_and_applets();
-            let recent = shell::recent_files(40, cleared);
             {
                 let mut g = s.inner.lock().unwrap();
                 g.apps = a;
                 g.applets = b;
-                g.recent = recent;
                 g.apps_ready = true;
             }
             let _ = s.app.emit("launcher://info", ());

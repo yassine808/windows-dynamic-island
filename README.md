@@ -47,7 +47,9 @@ Windows 10/11 · no administrator rights · 2.4 MB
 
 ### Search
 
-Open the last page (the grid icon) to search:
+Press `Alt+Space` from anywhere to open the Search page (press it again to close), or open the
+last page (the grid icon). Clicking outside the island closes Search and collapses it back to the
+page and edge state it was opened from. Recent items and usage history are never shown or saved.
 
 - Type to find apps, files on every drive, Windows settings and open windows. `Enter` opens,
   `Ctrl+Enter` reveals the file and `Alt+Enter` opens properties.
@@ -56,7 +58,7 @@ Open the last page (the grid icon) to search:
 - `?` lists tips, file filters (`ext:pdf`, `type:image`, `in:downloads`, `size:>100mb`, `mod:week`)
   and every prefix: `>` for open windows, `g` / `ddg` / `yt` / `gh` / `wiki` for web search,
   `2 * (3 + 4)` for the calculator, `b64` / `b64d` for Base64 and `note buy milk` for quick notes.
-- `Ctrl+C` copies the path; `Ctrl+Shift+Delete` forgets the selected recent item.
+- `Ctrl+C` copies the path.
 
 ## Requirements
 
@@ -72,9 +74,11 @@ delete them. Uninstall from Windows Settings > Apps.
 
 Media, volume and stats are read locally. Dictation audio goes to Microsoft's speech service.
 
-The launcher shares Heimdall's config and history in `%APPDATA%\Heimdall`. File search asks
-Heimdall's indexer service when it is running and otherwise scans the drives locally; notes go to
-the notes file configured there.
+The launcher shares Heimdall's config in `%APPDATA%\Heimdall`. The global hotkey (`hotkey`,
+default `Alt+Space`, plus `passthrough` and `game_mode`, which releases it only for exclusive
+fullscreen games) is read from that config. Recent items and usage history are never read, shown,
+or saved. File search asks Heimdall's indexer service when it is running and otherwise scans the
+drives locally; notes go to the notes file configured there.
 
 ## Build from source
 

@@ -567,7 +567,7 @@ const LG_GLYPH: Record<string, string> = {
 const lmenuGlyph = (m: LMenuRow) => m.act === "pin" ? (m.label === "Unpin" ? "\uE77A" : "\uE718") : LG_GLYPH[m.act] ?? "";
 const lmenuH = (rows: LMenuRow[]) => LMENU_PAD * 2 + rows.reduce((h, m) => h + (m.sep ? LMENU_SEP : LMENU_ROW), 0);
 
-function SearchPage({ dir, onClose, onPage }: { dir: number; onClose: () => void; onPage: (page: number) => void }) {
+function SearchPage({ dir, onClose, onPage, restoreRef }: { dir: number; onClose: () => void; onPage: (page: number) => void; restoreRef: { current: boolean } }) {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<LRow[]>([]);
   const [, setPending] = useState(false);
@@ -800,6 +800,9 @@ function SearchPage({ dir, onClose, onPage }: { dir: number; onClose: () => void
       alive = false;
       const s = fRef.current;
       if (s.closed) return;
+      // Fold the outside-click decision into the ticket now: a reset for the next open
+      // must not turn a pending grab's blur into "restore".
+      s.restore = restoreRef.current;
       if (s.ticket) {
         const f = s.ticket;
         s.ticket = null;
@@ -986,7 +989,7 @@ function SearchPage({ dir, onClose, onPage }: { dir: number; onClose: () => void
   const header = !rows.length ? ""
     : mode === "settings" ? "SETTINGS"
     : mode === "help" ? "TIPS"
-    : mode === "recent" ? (pinned === rows.length ? "PINNED" : pinned > 0 ? "PINNED AND RECENT" : "RECENT")
+    : mode === "recent" ? (pinned > 0 ? "PINNED" : "")
     : "";
   const status = !TAURI ? ""
     : mode === "windows" ? "Windows"
@@ -1120,6 +1123,24 @@ export default function App() {
   const [pin, setPin] = useState(false); // tray "Settings" keeps the card open until the user is done
   const [edge, setEdge] = useState<Edge>("top");
   const [tucked, setTucked] = useState(false);
+  // Remember where the island was before the Search page so closing it collapses back there.
+  const searchPrev = useRef({ page: 0, tucked: false });
+  const searchRestore = useRef(true);
+  const keepTuck = useRef(false); // tucked state restored by closing Search must survive the tuck effect
+  const outsideRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (page !== SEARCH_PAGE) searchPrev.current = { page, tucked };
+  }, [page, tucked]);
+  // Leave the Search page and collapse back to the page/edge state it was opened from.
+  const leaveSearch = (restore: boolean) => {
+    searchRestore.current = restore;
+    const prev = searchPrev.current;
+    if (prev.tucked) keepTuck.current = true;
+    setDir(-1);
+    setDismissed(true);
+    setPage(prev.page);
+    setTucked(prev.tucked);
+  };
   const [dragging, setDragging] = useState(false);
   const [nonce, setNonce] = useState(0);
   const [scrub, setScrub] = useState<number | null>(null);
@@ -1240,6 +1261,26 @@ export default function App() {
     }).then((f) => { if (gone) f(); else un = f; }).catch(() => {});
     return () => { gone = true; un?.(); };
   }, []);
+  // Global launcher hotkey (Heimdall `hotkey`, Alt+Space by default): open the Search page
+  // directly from anywhere; pressing it again closes the launcher.
+  useEffect(() => {
+    if (!TAURI) return;
+    let gone = false;
+    let un: (() => void) | undefined;
+    listen("launcher://open", () => {
+      if (page === SEARCH_PAGE) {
+        leaveSearch(true);
+        return;
+      }
+      setDir(1);
+      setDismissed(false);
+      setTucked(false);
+      setPin(false);
+      searchRestore.current = true;
+      setPage(SEARCH_PAGE);
+    }).then((f) => { if (gone) f(); else un = f; }).catch(() => {});
+    return () => { gone = true; un?.(); };
+  }, [page]);
   useEffect(() => {
     if (!pin) return;
     const id = window.setTimeout(() => setPin(false), 12000);
@@ -1521,7 +1562,11 @@ export default function App() {
       const d = s.acc > 0 ? 1 : -1;
       s.acc -= d * 100;
       setDir(d);
-      setPage((p) => Math.max(0, Math.min(PAGES - 1, p + d)));
+      setPage((p) => {
+        const next = Math.max(0, Math.min(PAGES - 1, p + d));
+        if (next === SEARCH_PAGE) searchRestore.current = true;
+        return next;
+      });
       s.t = performance.now();
       // a fast flick turns one page per frame-ish instead of skipping; the rest is not capped
       if (Math.abs(s.acc) >= 100) s.timer = window.setTimeout(tick, 140);
@@ -1544,7 +1589,11 @@ export default function App() {
 
   // tuck into the edge when idle (if that edge's axis is enabled)
   useEffect(() => {
-    setTucked(false);
+    // The Search page keeps the island on screen while it is in use, and closing it restores the
+    // tucked state it was opened from; neither transition may reset or schedule a tuck here.
+    if (page === SEARCH_PAGE) return;
+    if (keepTuck.current) keepTuck.current = false;
+    else setTucked(false);
     // A fullscreen-exclusive app owns the display: hide completely instead of tucking, unless the
     // tray icon explicitly asked for Settings.
     if (fsHide) return;
@@ -1554,7 +1603,7 @@ export default function App() {
     if (!can || hover || pin || dragging || stt.active || tm.done) return;
     const id = setTimeout(() => setTucked(true), fsTuck ? 1200 : 2500);
     return () => clearTimeout(id);
-  }, [edge, hover, pin, dragging, stt.active, nonce, hideUD, hideLR, fsHide, fsTuck, tm.done]);
+  }, [edge, hover, pin, dragging, stt.active, nonce, hideUD, hideLR, fsHide, fsTuck, tm.done, page]);
 
   // Keep the overlay window over the island. The box is the largest island plus room for the glow
   // and the drag shadow, anchored to the same edge point, so the island can grow, tuck and spring
@@ -1707,11 +1756,13 @@ export default function App() {
     let heldStarted = false; // this press actually started the session (it may not be active in state yet)
     let hand = false; // last cursor shape we pushed to the OS
     let wasInside = false; // edge-detect the pointer entering the island (clears dismissed)
+    let wasDown = false; // edge-detect a press starting outside the island (click outside collapses)
     const frac = (p: P) => (sk ? (p.x - orgRef.current.x - sk.left) / sk.width : 0);
     const onPtr = (p: P) => {
       // Rust parks the pointer far off-screen when a fullscreen app takes the mouse. That event is
       // not a release: committing a scrub there seeked the track to 0, and a drag jumped the island.
       if (p.x < -1e5 || p.y < -1e5) {
+        wasDown = false;
         setHover(false);
         if (!active) return;
         active = false;
@@ -1723,7 +1774,11 @@ export default function App() {
       // Pointer coordinates are desktop coordinates; element hit-testing and DOM rects are window
       // coordinates, which start at the overlay's top-left corner.
       const vx = p.x - orgRef.current.x, vy = p.y - orgRef.current.y;
+      const outsideClick = p.down && !wasDown && !p.inside;
+      wasDown = p.down;
       if (!d.current?.on) setHover(p.inside);
+      // A click outside the island closes Search (or a pinned card) back to its previous state.
+      if (outsideClick) outsideRef.current();
       // Stay collapsed after the Search page closes until the pointer leaves and comes back.
       if (!p.inside) { wasInside = false; setDismissed(false); }
       else if (!wasInside) { wasInside = true; setDismissed(false); }
@@ -1832,9 +1887,17 @@ export default function App() {
 
   const siri = mode === "listening";
   const glowTint = ambient ? tint : "";
-  // Search page close: back to the media page, collapsed until the pointer leaves and returns.
-  const closeSearch = () => { setDir(-1); setDismissed(true); setPage(0); };
-  const showPage = (n: number) => { setDir(n > page ? 1 : -1); setPage(n); };
+  // Search page close: collapse back to the page/edge state it was opened from.
+  const closeSearch = (restore = true) => leaveSearch(restore);
+  outsideRef.current = () => {
+    if (page === SEARCH_PAGE) closeSearch(false);
+    else if (pin) { setPin(false); setDismissed(true); }
+  };
+  const showPage = (n: number) => {
+    if (n === SEARCH_PAGE) searchRestore.current = true;
+    setDir(n > page ? 1 : -1);
+    setPage(n);
+  };
   // scale from the point where the island touches the screen edge, like a tree growing out of it
   const origin = edge === "top" ? "50% 0%" : edge === "bottom" ? "50% 100%" : edge === "left" ? "0% 50%" : "100% 50%";
   const box = { x, y, width: w, height: h, scale, transformOrigin: origin };
@@ -2047,12 +2110,12 @@ export default function App() {
             )}
             {mode === "expanded" && page === SEARCH_PAGE && (
               <motion.div key="ex6" className="suiwrap" custom={dir} {...vp}>
-                <SearchPage dir={dir} onClose={closeSearch} onPage={showPage} />
+                <SearchPage dir={dir} onClose={closeSearch} onPage={showPage} restoreRef={searchRestore} />
               </motion.div>
             )}
           </AnimatePresence>
           <motion.div className="dots" initial={false} animate={{ opacity: mode === "expanded" ? 1 : 0 }} style={{ pointerEvents: mode === "expanded" ? "auto" : "none" }}>
-            {Array.from({ length: PAGES }, (_, i) => <button key={i} aria-label={`Page ${i + 1}`} className={page === i ? "on" : ""} onClick={() => { setDir(i > page ? 1 : -1); setPage(i); }} />)}
+            {Array.from({ length: PAGES }, (_, i) => <button key={i} aria-label={`Page ${i + 1}`} className={page === i ? "on" : ""} onClick={() => showPage(i)} />)}
           </motion.div>
         </motion.div>
       </motion.div>

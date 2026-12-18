@@ -172,12 +172,12 @@ fn fullscreen_app(_: isize) -> bool { false }
 /// fullscreen window (even a game that hides the cursor while playing) reports `QUNS_BUSY` instead,
 /// so the island can stay visible over it.
 #[cfg(windows)]
-fn exclusive_fullscreen() -> bool {
+pub(crate) fn exclusive_fullscreen() -> bool {
     use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
     unsafe { SHQueryUserNotificationState().map(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN).unwrap_or(false) }
 }
 #[cfg(not(windows))]
-fn exclusive_fullscreen() -> bool { false }
+pub(crate) fn exclusive_fullscreen() -> bool { false }
 
 // A second copy would double every sampler and add a second full-desktop overlay: refuse to start.
 #[cfg(windows)]
@@ -194,6 +194,37 @@ fn already_running() -> bool {
 }
 #[cfg(not(windows))]
 fn already_running() -> bool { false }
+
+/// The overlay is borderless: it has no title bar or system menu to offer, but tao leaves
+/// WS_SYSMENU on it. With that bit, tapping Alt (as in the launcher's Alt+Space hotkey, whose
+/// Space the hook swallows) enters Windows' system-menu loop while the overlay owns the
+/// foreground and leaves the webview unresponsive until Escape. Drop the style bit.
+#[cfg(windows)]
+fn strip_system_menu(hwnd: isize) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_SYSMENU,
+        },
+    };
+    unsafe {
+        let h = HWND(hwnd as _);
+        let style = GetWindowLongPtrW(h, GWL_STYLE);
+        SetWindowLongPtrW(h, GWL_STYLE, style & !(WS_SYSMENU.0 as isize));
+        let _ = SetWindowPos(
+            h,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+#[cfg(not(windows))]
+fn strip_system_menu(_: isize) {}
 
 /// Union of every monitor in physical px, plus the same list in the webview's CSS px (primary
 /// first). Recomputed on a timer so a resolution switch or a Parsec / remote display changes the
@@ -279,6 +310,11 @@ fn main() {
     }));
     let shared: Shared = Arc::new(Mutex::new(Hit::default()));
     tauri::Builder::default()
+        // tao registers raw mouse/keyboard input for the process by default; while this window
+        // has focus, raw input in the same process stops Windows delivering WH_KEYBOARD_LL
+        // callbacks (wry#1761), leaving the island's keyboard hooks deaf. Always maps to
+        // RIDEV_REMOVE, so tao never registers raw input here.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         // The streaming recognizer lives in the webview and needs the microphone. Without this hook
         // WebView2 denies the request and dictation silently falls back to the slow Windows engine.
         // The recognizer also needs tauri.conf.json's browser flag that turns off the Ceto speech
@@ -339,6 +375,7 @@ autostart::autostart_get, autostart::autostart_set,
             // Window stays fully click-through. Rust reads the mouse and pushes every change to the UI;
             // the old 16 ms JS poll missed fast clicks and kept a 60 Hz timer alive for nothing.
             let hwnd = win.hwnd()?.0 as isize;
+            strip_system_menu(hwnd);
             // The overlay origin is refreshed with the monitor layout; cache it for cursor math.
             let mut ox = minx as f64;
             let mut oy = miny as f64;

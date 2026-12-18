@@ -267,13 +267,15 @@ mod imp {
         time::{Duration, Instant},
     };
     use windows::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM},
+        System::Threading::GetCurrentThreadId,
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus},
             WindowsAndMessaging::{
                 CallNextHookEx, DispatchMessageW, FindWindowExW, GetForegroundWindow, GetMessageW,
-                GetWindowLongPtrW, MsgWaitForMultipleObjectsEx, PeekMessageW, SetForegroundWindow,
-                SetWindowLongPtrW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+                GetWindowLongPtrW, GetWindowThreadProcessId, MsgWaitForMultipleObjectsEx,
+                PeekMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowsHookExW,
+                SwitchToThisWindow, TranslateMessage, UnhookWindowsHookEx,
                 GWL_EXSTYLE, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, MSLLHOOKSTRUCT,
                 MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WH_KEYBOARD_LL, WH_MOUSE_LL,
                 WM_KEYDOWN, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
@@ -281,6 +283,12 @@ mod imp {
             },
         },
     };
+
+    #[link(name = "user32")]
+    extern "system" {
+        /// BOOL AttachThreadInput(DWORD, DWORD, BOOL): not in windows-sys' 0.58 bindings.
+        fn AttachThreadInput(idattach: u32, idattachto: u32, fattach: i32) -> i32;
+    }
 
     /// dwExtraInfo we stamp on every event the dictation typer injects, so hooks ignore them.
     const OURS: usize = 0x49534C57; // "ISLW"
@@ -436,6 +444,31 @@ mod imp {
         key_up && !down(0x10) && !down(0x11) && !down(0x12) && !down(0x5B) && !down(0x5C)
     }
 
+    /// Bring the overlay to the foreground even when another app currently has the keyboard and
+    /// the trigger came from a keyboard hook (no implicit foreground rights). Attaching to the
+    /// foreground thread's input queue unlocks SetForegroundWindow; SwitchToThisWindow is the
+    /// last resort if Windows still refuses.
+    unsafe fn bring_foreground(h: HWND) {
+        let fg = GetForegroundWindow();
+        if fg == h { return; }
+        let fg_tid = if fg.0.is_null() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let cur = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != cur && AttachThreadInput(cur, fg_tid, 1) != 0;
+        let _ = SetForegroundWindow(h);
+        if attached { AttachThreadInput(cur, fg_tid, 0); }
+        if GetForegroundWindow() != h { SwitchToThisWindow(h, BOOL(1)); }
+    }
+
+    unsafe fn focus_webview(app: &tauri::AppHandle, hwnd: isize) {
+        use windows::core::w;
+        let h = HWND(hwnd as _);
+        bring_foreground(h);
+        let child = FindWindowExW(h, None, w!("Chrome_WidgetWin_1"), None).unwrap_or_default();
+        let target = if child.0.is_null() { h } else { child };
+        let _ = SetFocus(target);
+        if let Some(w) = tauri::Manager::get_webview_window(app, "main") { let _ = w.set_focus(); }
+    }
+
     pub fn grab_focus(app: &tauri::AppHandle) -> (isize, isize, isize) {
         let hwnd = crate::OVERLAY.load(Ordering::Relaxed);
         if hwnd == 0 { return (0, 0, 0); }
@@ -450,19 +483,11 @@ mod imp {
             (prev, ex)
         };
         // SetFocus only works on the thread that owns the window, so marshal it. Focusing the
-        // WebView2 child is what actually delivers keys to the DOM while the foreground app is
-        // elevated and the low-level hook sees nothing.
+        // WebView2 child is what actually delivers keys to the DOM even when the trigger came
+        // from the global hotkey and another app still owns the foreground.
         let app = app.clone();
         let inner = app.clone();
-        let _ = app.run_on_main_thread(move || unsafe {
-            use windows::core::w;
-            let h = HWND(hwnd as _);
-            let _ = SetForegroundWindow(h);
-            let child = FindWindowExW(h, None, w!("Chrome_WidgetWin_1"), None).unwrap_or_default();
-            let target = if child.0.is_null() { h } else { child };
-            let _ = SetFocus(target);
-            if let Some(w) = tauri::Manager::get_webview_window(&inner, "main") { let _ = w.set_focus(); }
-        });
+        let _ = app.run_on_main_thread(move || unsafe { focus_webview(&inner, hwnd); });
         (hwnd, ex, prev.0 as isize)
     }
 
