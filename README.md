@@ -24,6 +24,8 @@ Windows 10/11 · no administrator rights · 2.4 MB
 - **Timer** — 5, 15 or 25 minutes, or set your own. The island rings when time is up.
 - **Mixer** — speaker and microphone volume, with mute.
 - **Stats** — CPU, RAM, network and NVIDIA GPU.
+- **Search** — find apps, files on every drive, Windows settings and open windows; do math, Base64
+  and web lookups; preview files, take quick notes and run system actions.
 
 | Media | Dictation |
 | --- | --- |
@@ -43,6 +45,19 @@ Windows 10/11 · no administrator rights · 2.4 MB
   it hides. You can change this in Settings.
 - The tray icon opens Settings. Right-click it to quit.
 
+### Search
+
+Open the last page (the grid icon) to search:
+
+- Type to find apps, files on every drive, Windows settings and open windows. `Enter` opens,
+  `Ctrl+Enter` reveals the file and `Alt+Enter` opens properties.
+- `Shift+Space` or `Ctrl+P` toggles the preview pane; right-click a row for its menu.
+- `Tab` completes a folder or path; type a path like `C:\Users` to browse it.
+- `?` lists tips, file filters (`ext:pdf`, `type:image`, `in:downloads`, `size:>100mb`, `mod:week`)
+  and every prefix: `>` for open windows, `g` / `ddg` / `yt` / `gh` / `wiki` for web search,
+  `2 * (3 + 4)` for the calculator, `b64` / `b64d` for Base64 and `note buy milk` for quick notes.
+- `Ctrl+C` copies the path; `Ctrl+Shift+Delete` forgets the selected recent item.
+
 ## Requirements
 
 Windows 10 or 11. WebView2 comes with Windows 11; the installer adds it on Windows 10 if needed.
@@ -56,6 +71,10 @@ Settings and logs are kept in `%APPDATA%\Windows Dynamic Island`. Upgrading or u
 delete them. Uninstall from Windows Settings > Apps.
 
 Media, volume and stats are read locally. Dictation audio goes to Microsoft's speech service.
+
+The launcher shares Heimdall's config and history in `%APPDATA%\Heimdall`. File search asks
+Heimdall's indexer service when it is running and otherwise scans the drives locally; notes go to
+the notes file configured there.
 
 ## Build from source
 
@@ -74,3 +93,11 @@ builds unsigned when none is. `npm run verify:signatures` checks the result.
 
 CI runs typecheck, the production build, the design checks, `cargo check`, `cargo test` and a secret
 scan on every push. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+## Credits
+
+The Search page is adapted from [Heimdall](https://github.com/Kryzern/Heimdall) by Ethan Dsouza
+(Kryzern), used under the MIT License. The vendored search engine lives in
+[`src-tauri/vendor/heimdall-core`](src-tauri/vendor/heimdall-core) with its
+[`LICENSE`](src-tauri/vendor/heimdall-core/LICENSE); the Tauri port is in
+[`src-tauri/src/launcher`](src-tauri/src/launcher).

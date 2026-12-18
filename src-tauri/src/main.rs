@@ -7,6 +7,7 @@ macro_rules! logf {
 
 mod autostart;
 mod hotkey;
+mod launcher;
 mod logger;
 mod media;
 mod mixer;
@@ -292,7 +293,12 @@ fn main() {
             stt::stt_engine, stt::stt_ended, stt::stt_type,
             hotkey::stt_settings, hotkey::set_stt_hold, hotkey::record_shortcut, hotkey::record_submit, hotkey::cancel_record_shortcut, hotkey::reset_shortcut,
 autostart::autostart_get, autostart::autostart_set,
-            stats::stats, mixer::mixer_get, mixer::mixer_set_vol, mixer::mixer_set_mute
+            stats::stats, mixer::mixer_get, mixer::mixer_set_vol, mixer::mixer_set_mute,
+            launcher::launcher_open, launcher::launcher_search, launcher::launcher_status,
+            launcher::launcher_activate, launcher::launcher_copy, launcher::launcher_forget,
+            launcher::launcher_complete, launcher::launcher_menu, launcher::launcher_action,
+            launcher::launcher_preview, launcher::launcher_icon, launcher::launcher_focus,
+            launcher::launcher_blur
         ])
         .setup(move |app| {
             logf!("win", "setup: initialising the dictation shortcut");
@@ -306,6 +312,8 @@ autostart::autostart_get, autostart::autostart_set,
             logf!("win", "setup: starting stats");
             stats::start();
             media::watch(app.handle().clone());
+            // The island's Search page: Start-menu apps, files, history and previews.
+            app.manage(launcher::init(app.handle().clone()));
 
             // The window is a small patch of the desktop, not the whole screen: it only ever covers
             // the island. Its position is re-sent by the UI as the island moves; the layout here is

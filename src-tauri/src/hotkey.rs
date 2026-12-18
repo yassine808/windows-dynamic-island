@@ -466,13 +466,28 @@ mod imp {
         (hwnd, ex, prev.0 as isize)
     }
 
-    pub fn release_focus(f: (isize, isize, isize)) {
-        let (hwnd, ex, prev) = f;
+    fn restore_noactivate(hwnd: isize, ex: isize) {
         if hwnd == 0 { return; }
         unsafe {
-            SetWindowLongPtrW(HWND(hwnd as _), GWL_EXSTYLE, ex);
-            if prev != 0 { let _ = SetForegroundWindow(HWND(prev as _)); }
+            // Only restore the NOACTIVATE bit; the overlay's click-through bit may have
+            // changed while the keyboard was held (the search box keeps the island open).
+            let h = HWND(hwnd as _);
+            let bit = WS_EX_NOACTIVATE.0 as isize;
+            let cur = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, (cur & !bit) | (ex & bit));
         }
+    }
+
+    pub fn release_focus(f: (isize, isize, isize)) {
+        let (hwnd, ex, prev) = f;
+        restore_noactivate(hwnd, ex);
+        if hwnd != 0 && prev != 0 { unsafe { let _ = SetForegroundWindow(HWND(prev as _)); } }
+    }
+
+    /// Give the keyboard back to the system without returning focus to the previous window
+    /// (after launching something, the new window should own the foreground).
+    pub fn unfocus(f: (isize, isize)) {
+        restore_noactivate(f.0, f.1);
     }
 
     /// Block until input arrives (or the timeout). A low-level hook is only called while its thread
@@ -696,9 +711,13 @@ mod imp {
     pub(super) fn vk_of_name(_: &str) -> Option<u16> { None }
     pub fn grab_focus(_: &tauri::AppHandle) -> (isize, isize, isize) { (0, 0, 0) }
     pub fn release_focus(_: (isize, isize, isize)) {}
+    pub fn unfocus(_: (isize, isize)) {}
     pub fn record(_: &AtomicBool, _: &Mutex<Option<String>>) -> Result<String, String> { Err("Needs Windows".into()) }
     pub fn start() {}
 }
+
+/// Let the overlay take the keyboard (the launcher's search box) and give it back.
+pub use imp::{grab_focus, release_focus, unfocus};
 
 #[cfg(all(test, windows))]
 mod tests {

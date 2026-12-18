@@ -1,0 +1,24 @@
+[package]
+name = "heimdall-core"
+description = "Index, matching and ranking engine for Heimdall (vendored from Heimdall 1.0.8, MIT)"
+version = "1.0.8"
+edition = "2021"
+license = "MIT"
+authors = ["Ethan Dsouza (Kryzern)"]
+
+[dependencies]
+memchr = "2.8"
+rayon = "1.12"
+
+[dependencies.windows-sys]
+version = "0.59"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+]

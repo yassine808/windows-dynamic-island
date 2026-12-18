@@ -9,6 +9,7 @@
 - [x] Add the Ambient light setting
 - [x] Release 0.1.4 and install it
 - [x] Authenticode signing pipeline and signed 0.1.4 build
+- [x] Add Heimdall launcher feature to the island: vendor heimdall-core, port launcher backend, Search page UI, verify, commit and push
 
 ## Log
 
@@ -40,4 +41,10 @@
 - Goal: sign the release binaries and make the signing repeatable.
 - Done: added `scripts/lib/signing.mjs` and `scripts/lib/powershell.mjs` (store certificate selection, `signtool` discovery, sign + timestamp), `scripts/package.mjs` (signing `tauri build` wrapper), `scripts/sign.mjs` (sign existing files) and `scripts/verify-signatures.mjs` (release gate). Wired `npm run package`, `sign` and `verify:signatures`; documented the flow in `docs/SIGNING.md` and updated `AGENTS.md` and the README. Tauri signs the binary it hands to NSIS and then restores the unsigned build output, so `package.mjs` signs `target/release/islandwin.exe` once more after the build.
 - Verified: `npm run package` with `WINDOWS_CERT_SHA1=E67DEFE41D4E1004B3F93808216462F644A9B10F` signed `islandwin.exe` and `IslandWin_0.1.4_x64-setup.exe`, both timestamped. `verify-signatures` accepts them with `ALLOW_SELF_SIGNED=1` and refuses them without it, which is the intended release behaviour. Extracted the setup with 7-Zip: the embedded `islandwin.exe` is signed too. `tsc --noEmit`, design check and `cargo test --locked` pass.
+- Next: none.
+
+### 2026-12-18 — Heimdall launcher inside the island
+- Goal: bring Heimdall's launcher into IslandWin without rewriting it, as a Search page in the overlay.
+- Done: vendored `heimdall-core` (MIT) under `src-tauri/vendor/heimdall-core`; ported the launcher backend to `src-tauri/src/launcher/` with `launcher_*` commands and `launcher://files` / `launcher://info` events; reused the overlay focus grab/release; added the Search page (apps, files, settings, open windows, calculator, Base64, web prefixes, quick notes, path browse, preview pane, context menu, keyboard shortcuts) as page 7 in `src/App.tsx` with styles in `src/styles.css`; documented it and the MIT attribution in `README.md`.
+- Verified: `npm run typecheck`, `npm run build`, `node scripts/design-check.mjs` pass; `cargo check --all-targets --locked` clean; `cargo test --locked` 17 passed; 75-assertion headless Chromium smoke test against the dev server passes (layout, scroll, preview, menu, modes, focus restore, confirm re-arm, page switch).
 - Next: none.

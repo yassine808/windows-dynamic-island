@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AnimatePresence, animate, motion, MotionValue, useMotionValue, useTransform } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -11,9 +11,10 @@ type Tm = { total: number; left: number; end: number; running: boolean; done: bo
 type Mix = { vol: number; mute: boolean; mic: number; mic_mute: boolean; ok: boolean; mic_ok: boolean };
 type St = { cpu: number; ram: number; gpu: number; down: number; up: number };
 type MicInfo = { engine: boolean; perm: string };
-const PAGES = 6; // 0 media, 1 dictation, 2 timer, 3 mixer, 4 stats, 5 settings
-// Each page keeps its own height. The settings rows need more room than the compact pages.
-const PAGE_H = [190, 132, 160, 140, 150, 286];
+const PAGES = 7; // 0 media, 1 dictation, 2 timer, 3 mixer, 4 stats, 5 settings, 6 search
+const SEARCH_PAGE = 6;
+// Each page keeps its own height. The settings and search pages need more room than the compact pages.
+const PAGE_H = [190, 132, 160, 140, 150, 286, 286];
 // The overlay window is only as big as the largest island plus room for the halo and the drag
 // shadow. The island is still positioned in desktop coordinates; the window is just the patch of
 // screen it is painted on, and Rust moves that patch to follow it.
@@ -503,12 +504,618 @@ const pageV = {
   exit: (d: number) => ({ opacity: 0, filter: "blur(10px)", y: -d * 28, scale: 0.9, transition: { duration: 0.15 } }),
 };
 
+// ---- Search page (launcher) types and helpers ----
+type LRow = { uid: number; title: string; subtitle: string; kind: string; glyph: string | null; shell: string | null; hl: [number, number][]; confirm: boolean; value: string; verb: string };
+type LReply = { qid: number; rows: LRow[]; pending: boolean; mode: string; service: boolean; entries: number; ready: boolean; apps_ready: boolean };
+type LAct = { confirm: boolean; close: boolean; query: string | null; refresh: boolean; page: number | null };
+type LMenuRow = { act: string; label: string; shortcut: string; sep: boolean };
+type LMenuState = { x: number; y: number; uid: number; rows: LMenuRow[]; sel: number };
+type LPreview = { path: string; image: string | null; thumbnail: boolean; dir: boolean; size: number | null; modified: string | null; lines: string[]; children: string[]; child_count: number };
+type LFocus = { hwnd: number; ex: number; prev: number };
+type LStatus = { service: boolean; building: boolean; entries: number; ready: boolean; appsReady: boolean };
+
+const FILE_NAME = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+const PARENT_DIR = (p: string) => { const i = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/")); return i > 0 ? p.slice(0, i) : p; };
+const EXT_OF = (p: string) => { const i = p.lastIndexOf("."); return i > p.lastIndexOf("\\") && i > 0 ? p.slice(i + 1).toUpperCase() : "File"; };
+const humanSize = (n: number) => n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+
+function hlTitle(title: string, hl: [number, number][]) {
+  const out: ReactNode[] = [];
+  let at = 0;
+  [...hl].sort((a, b) => a[0] - b[0]).forEach(([s, e], k) => {
+    if (s < at) return;
+    if (s > at) out.push(title.slice(at, s));
+    out.push(<b key={k}>{title.slice(s, e)}</b>);
+    at = e;
+  });
+  if (at < title.length) out.push(title.slice(at));
+  return out;
+}
+
+const ICON_DPR = Math.max(1, Math.min(3, typeof window === "undefined" ? 1 : window.devicePixelRatio || 1));
+const ICON_PX = Math.round(20 * ICON_DPR);
+const iconOK = new Map<string, string | null>();
+const iconAsk = new Map<string, Promise<string | null>>();
+function ShellIcon({ path }: { path: string }) {
+  const [url, setUrl] = useState<string | null | undefined>(() => iconOK.get(path));
+  useEffect(() => {
+    if (iconOK.has(path)) { setUrl(iconOK.get(path)); return; }
+    let live = true;
+    let p = iconAsk.get(path);
+    if (!p) {
+      p = invoke<string | null>("launcher_icon", { key: path, px: ICON_PX })
+        .then((u) => { const v = u ?? null; iconOK.set(path, v); iconAsk.delete(path); return v; })
+        .catch(() => { iconAsk.delete(path); return null; });
+      iconAsk.set(path, p);
+    }
+    p.then((u) => { if (live) setUrl(u); });
+    return () => { live = false; };
+  }, [path]);
+  if (!url) return <span className="licon-ph" />;
+  return <img src={url} alt="" draggable={false} />;
+}
+
+// ---- Search page (Heimdall launcher, vendored engine) ----
+const LROW_H = 40, LMAX_ROWS = 5;
+const LMENU_W = 268, LMENU_ROW = 34, LMENU_SEP = 9, LMENU_PAD = 6;
+const LPREVIEW_PX = Math.round(144 * ICON_DPR);
+const LG_SEARCH = "\uE721";
+const LG_GLYPH: Record<string, string> = {
+  open: "\uE8A7", admin: "\uE7EF", location: "\uE838", openwith: "\uE7AC",
+  copypath: "\uE8C8", properties: "\uE946", close: "\uE8BB",
+};
+const lmenuGlyph = (m: LMenuRow) => m.act === "pin" ? (m.label === "Unpin" ? "\uE77A" : "\uE718") : LG_GLYPH[m.act] ?? "";
+const lmenuH = (rows: LMenuRow[]) => LMENU_PAD * 2 + rows.reduce((h, m) => h + (m.sep ? LMENU_SEP : LMENU_ROW), 0);
+
+function SearchPage({ dir, onClose, onPage }: { dir: number; onClose: () => void; onPage: (page: number) => void }) {
+  const [q, setQ] = useState("");
+  const [rows, setRows] = useState<LRow[]>([]);
+  const [, setPending] = useState(false);
+  const [mode, setMode] = useState("recent");
+  const [ready, setReady] = useState(true);
+  const [appsReady, setAppsReady] = useState(true);
+  const [sel, setSel] = useState(0);
+  const [scroll, setScroll] = useState(0);
+  const [confirmUid, setConfirmUid] = useState<number | null>(null);
+  const [pvOn, setPvOn] = useState(false);
+  const [pv, setPv] = useState<LPreview | null>(null);
+  const [pvBusy, setPvBusy] = useState(false);
+  const [menu, setMenu] = useState<LMenuState | null>(null);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const qRef = useRef("");
+  const qidRef = useRef(0);
+  const seqRef = useRef(0);
+  const pvSeq = useRef(0);
+  const menuSeq = useRef(0);
+  // A file-result event can beat its launcher_search reply; hold it until the qid is known.
+  const earlyFiles = useRef<{ qid: number; rows: LRow[] } | null>(null);
+  const wheelAcc = useRef({ acc: 0, t: 0 });
+  const rowsRef = useRef<LRow[]>(rows); rowsRef.current = rows;
+  const selRef = useRef(0); selRef.current = sel;
+  const confirmRef = useRef<number | null>(null); confirmRef.current = confirmUid;
+  const menuRef = useRef<LMenuState | null>(null); menuRef.current = menu;
+  // One focus ticket, blurred exactly once whether close happens before or after grab_focus resolves.
+  const fRef = useRef<{ ticket: LFocus | null; closed: boolean; restore: boolean }>({ ticket: null, closed: false, restore: true });
+
+  const blurFocus = (restore: boolean) => {
+    const st = fRef.current;
+    if (st.closed) return;
+    st.closed = true;
+    st.restore = restore;
+    if (st.ticket) {
+      const f = st.ticket;
+      st.ticket = null;
+      invoke("launcher_blur", { f, restore }).catch(() => {});
+    }
+  };
+
+  const closePage = (restore: boolean) => {
+    if (fRef.current.closed) return;
+    menuSeq.current++;
+    setMenu(null);
+    setPvOn(false);
+    blurFocus(restore);
+    onClose();
+  };
+
+  const applyReply = (r: LReply, keepSel: boolean) => {
+    qidRef.current = r.qid;
+    menuSeq.current++;
+    setMenu(null);
+    setConfirmUid(null);
+    setRows(r.rows);
+    setPending(r.pending);
+    setMode(r.mode);
+    setReady(r.ready);
+    setAppsReady(r.apps_ready);
+    if (!keepSel) { selRef.current = 0; setSel(0); setScroll(0); }
+    // The file search may already have answered before this reply landed.
+    const early = earlyFiles.current;
+    if (early && early.qid === r.qid) {
+      earlyFiles.current = null;
+      setPending(false);
+      setRows(early.rows);
+      if (!keepSel) { selRef.current = 0; setSel(0); setScroll(0); }
+    }
+  };
+
+  const runSearch = (next: string, keepSel = false) => {
+    qRef.current = next;
+    if (!TAURI) return;
+    const seq = ++seqRef.current;
+    invoke<LReply>("launcher_search", { q: next }).then((r) => {
+      if (seq !== seqRef.current) return;
+      applyReply(r, keepSel);
+    }).catch(() => {});
+  };
+
+  const changeQuery = (next: string) => {
+    setQ(next);
+    setSel(0); selRef.current = 0;
+    setScroll(0);
+    setConfirmUid(null);
+    menuSeq.current++;
+    setMenu(null);
+    runSearch(next);
+  };
+
+  const pick = (i: number) => {
+    const n = rowsRef.current.length;
+    if (!n) return;
+    const next = Math.max(0, Math.min(n - 1, i));
+    if (next !== selRef.current && confirmRef.current != null) {
+      confirmRef.current = null;
+      setConfirmUid(null);
+    }
+    selRef.current = next;
+    setSel(next);
+  };
+
+  const handleAct = (r: LAct, uid: number, closeRestore: boolean) => {
+    if (r.confirm) { confirmRef.current = uid; setConfirmUid(uid); return; }
+    confirmRef.current = null;
+    setConfirmUid(null);
+    if (r.query != null) {
+      const nq = r.query;
+      setQ(nq);
+      setSel(0); selRef.current = 0;
+      setScroll(0);
+      runSearch(nq);
+    } else if (r.refresh) {
+      runSearch(qRef.current, false);
+    }
+    if (r.page != null) { onPage(r.page); return; }
+    if (r.close) closePage(closeRestore);
+  };
+
+  const activate = (row: LRow, ctrl: boolean, shift: boolean) => {
+    if (!TAURI) return;
+    setMenu(null);
+    invoke<LAct>("launcher_activate", { uid: row.uid, ctrl, shift, confirmed: confirmRef.current === row.uid })
+      .then((r) => handleAct(r, row.uid, row.verb === "Copy"))
+      .catch(() => {});
+  };
+
+  const runMenu = (i: number) => {
+    const m = menuRef.current;
+    if (!m) return;
+    const ent = m.rows[i];
+    if (!ent || ent.sep) return;
+    setMenu(null);
+    if (!TAURI) return;
+    invoke<LAct>("launcher_action", { uid: m.uid, act: ent.act })
+      .then((r) => handleAct(r, m.uid, ent.act === "copypath"))
+      .catch(() => {});
+  };
+
+  const moveMenu = (down: boolean) => {
+    setMenu((m) => {
+      if (!m) return m;
+      const n = m.rows.length;
+      let i = m.sel;
+      for (let k = 0; k < n; k++) {
+        i = down ? (i + 1) % n : (i + n - 1) % n;
+        if (!m.rows[i].sep) return { ...m, sel: i };
+      }
+      return m;
+    });
+  };
+
+  const openMenu = (cx: number, cy: number, row: LRow, i: number) => {
+    pick(i);
+    inputRef.current?.focus(); // right-clicking a row must not take the caret out of the field
+    const seq = ++menuSeq.current;
+    setMenu(null);
+    if (!TAURI) return;
+    invoke<LMenuRow[]>("launcher_menu", { uid: row.uid }).then((entries) => {
+      if (seq !== menuSeq.current || !entries.length) return;
+      const el = rootRef.current;
+      if (!el) return;
+      const rc = el.getBoundingClientRect();
+      const mh = lmenuH(entries);
+      let x = cx - rc.left, y = cy - rc.top;
+      x = Math.max(8, Math.min(x, rc.width - LMENU_W - 8));
+      if (y + mh > rc.height - 6) y -= mh;
+      y = Math.max(6, Math.min(y, rc.height - mh - 6));
+      let s0 = 0;
+      while (s0 < entries.length && entries[s0].sep) s0++;
+      setMenu({ x, y, uid: row.uid, rows: entries, sel: s0 });
+    }).catch(() => {});
+  };
+
+  const propertiesAct = () => {
+    const row = rowsRef.current[selRef.current];
+    if (!row || !TAURI) return;
+    setMenu(null);
+    invoke<LAct>("launcher_action", { uid: row.uid, act: "properties" })
+      .then((r) => handleAct(r, row.uid, false))
+      .catch(() => {});
+  };
+
+  const completeSel = () => {
+    const row = rowsRef.current[selRef.current];
+    if (!row || !TAURI) return;
+    invoke<string | null>("launcher_complete", { uid: row.uid }).then((c) => {
+      if (c == null) return;
+      setQ(c);
+      setSel(0); selRef.current = 0;
+      setScroll(0);
+      setConfirmUid(null);
+      menuSeq.current++;
+      setMenu(null);
+      runSearch(c);
+    }).catch(() => {});
+  };
+
+  const copySel = () => {
+    const row = rowsRef.current[selRef.current];
+    if (!row || !TAURI) return;
+    invoke<boolean>("launcher_copy", { uid: row.uid }).then((close) => {
+      if (close) closePage(true);
+    }).catch(() => {});
+  };
+
+  const forgetSel = () => {
+    const row = rowsRef.current[selRef.current];
+    if (!row || !TAURI) return;
+    invoke("launcher_forget", { uid: row.uid }).then(() => runSearch(qRef.current, false)).catch(() => {});
+  };
+
+  // Focus ticket: take the keyboard for the search field and return it on close/unmount.
+  useEffect(() => {
+    inputRef.current?.focus();
+    if (!TAURI) return;
+    let alive = true;
+    const st = fRef.current;
+    invoke<LFocus>("launcher_focus").then((f) => {
+      if (!alive || st.closed) {
+        invoke("launcher_blur", { f, restore: st.restore }).catch(() => {});
+        return;
+      }
+      st.ticket = f;
+    }).catch(() => {});
+    return () => {
+      alive = false;
+      const s = fRef.current;
+      if (s.closed) return;
+      if (s.ticket) {
+        const f = s.ticket;
+        s.ticket = null;
+        s.closed = true;
+        invoke("launcher_blur", { f, restore: s.restore }).catch(() => {});
+      } else {
+        s.closed = true; // the pending grab resolves straight into a blur
+      }
+    };
+  }, []);
+
+  // Open on the recent view, then keep it in sync with the background index/apps and file results.
+  useEffect(() => {
+    if (!TAURI) return;
+    let alive = true;
+    let unFiles: (() => void) | undefined, unInfo: (() => void) | undefined;
+    const seq = ++seqRef.current;
+    invoke<LReply>("launcher_open").then((r) => {
+      if (!alive || seq !== seqRef.current) return;
+      applyReply(r, false);
+    }).catch(() => {});
+    listen<{ qid: number; rows: LRow[] }>("launcher://files", (e) => {
+      if (!alive) return;
+      const p = e.payload;
+      if (p.qid !== qidRef.current) {
+        if (p.qid > qidRef.current) earlyFiles.current = p;
+        return;
+      }
+      earlyFiles.current = null;
+      menuSeq.current++;
+      setMenu(null);
+      const cf = confirmRef.current;
+      if (cf != null) {
+        const old = rowsRef.current.find((r) => r.uid === cf);
+        const hit = old && p.rows.find((r) => r.confirm && r.title === old.title && r.kind === old.kind && r.verb === old.verb);
+        setConfirmUid(hit ? hit.uid : null);
+      }
+      setPending(false);
+      setRows(p.rows);
+    }).then((f) => { if (alive) unFiles = f; else f(); }).catch(() => {});
+    listen("launcher://info", () => {
+      if (!alive) return;
+      invoke<LStatus>("launcher_status").then((s) => {
+        if (!alive) return;
+        setReady(s.ready); setAppsReady(s.appsReady);
+      }).catch(() => {});
+      runSearch(qRef.current, true);
+    }).then((f) => { if (alive) unInfo = f; else f(); }).catch(() => {});
+    invoke<LStatus>("launcher_status").then((s) => {
+      if (!alive) return;
+      setReady(s.ready); setAppsReady(s.appsReady);
+    }).catch(() => {});
+    return () => { alive = false; unFiles?.(); unInfo?.(); };
+  }, []);
+
+  // While the local index/app list is still warming up, keep the status label honest.
+  useEffect(() => {
+    if (!TAURI || (ready && appsReady)) return;
+    let alive = true;
+    const poll = () => {
+      invoke<LStatus>("launcher_status").then((s) => {
+        if (!alive) return;
+        setReady(s.ready); setAppsReady(s.appsReady);
+      }).catch(() => {});
+    };
+    poll();
+    const id = setInterval(poll, 1500);
+    return () => { alive = false; clearInterval(id); };
+  }, [ready, appsReady]);
+
+  // Preview for the selected row, loaded on the shell worker.
+  useEffect(() => {
+    if (!pvOn) { pvSeq.current++; setPv(null); setPvBusy(false); return; }
+    if (!TAURI) { pvSeq.current++; setPv(null); setPvBusy(false); return; }
+    const row = rows[sel];
+    if (!row) { pvSeq.current++; setPv(null); setPvBusy(false); return; }
+    const seq = ++pvSeq.current;
+    setPv(null);
+    setPvBusy(true);
+    invoke<LPreview | null>("launcher_preview", { uid: row.uid, px: LPREVIEW_PX }).then((p) => {
+      if (seq !== pvSeq.current) return;
+      setPv(p);
+      setPvBusy(false);
+    }).catch(() => {
+      if (seq !== pvSeq.current) return;
+      setPv(null);
+      setPvBusy(false);
+    });
+  }, [pvOn, rows, sel]);
+
+  // Keep the selection inside the list and the list scrolled to show it.
+  useEffect(() => {
+    const n = rows.length;
+    if (!n) { if (sel !== 0) setSel(0); if (scroll !== 0) setScroll(0); return; }
+    if (sel >= n) { setSel(n - 1); return; }
+    const ms = Math.max(0, n - LMAX_ROWS);
+    let s = Math.min(scroll, ms);
+    if (sel < s) s = sel;
+    else if (sel >= s + LMAX_ROWS) s = sel - LMAX_ROWS + 1;
+    s = Math.max(0, Math.min(ms, s));
+    if (s !== scroll) setScroll(s);
+  }, [sel, scroll, rows.length]);
+
+  const allSelected = () => {
+    const el = inputRef.current;
+    return !!el && q.length > 0 && el.selectionStart === 0 && el.selectionEnd === q.length;
+  };
+
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    const k = e.key;
+    const ctrl = e.ctrlKey;
+    const shift = e.shiftKey;
+    const lower = k.length === 1 ? k.toLowerCase() : k;
+    if (menu) {
+      if (k === "ArrowUp") { e.preventDefault(); moveMenu(false); return; }
+      if (k === "ArrowDown" || k === "Tab") { e.preventDefault(); moveMenu(true); return; }
+      if (ctrl && lower === "k") { e.preventDefault(); moveMenu(false); return; }
+      if (ctrl && lower === "j") { e.preventDefault(); moveMenu(true); return; }
+      if (k === "Enter") { e.preventDefault(); if (!e.repeat) runMenu(menu.sel); return; }
+      if (k === "Escape" || k === "ContextMenu") { if (k === "Escape") e.preventDefault(); menuSeq.current++; setMenu(null); return; }
+      // Any other key closes the menu and goes on to the search box.
+      menuSeq.current++;
+      setMenu(null);
+    }
+    if (k === "Escape") {
+      e.preventDefault();
+      if (pvOn) setPvOn(false);
+      else if (q !== "" && !allSelected()) changeQuery("");
+      else closePage(true);
+      return;
+    }
+    if (k === "ArrowUp") { e.preventDefault(); pick(selRef.current - 1); return; }
+    if (k === "ArrowDown") { e.preventDefault(); pick(selRef.current + 1); return; }
+    if (k === "PageUp") { e.preventDefault(); pick(selRef.current - LMAX_ROWS); return; }
+    if (k === "PageDown") { e.preventDefault(); pick(selRef.current + LMAX_ROWS); return; }
+    if (k === "Enter") {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (e.altKey) { propertiesAct(); return; }
+      const row = rowsRef.current[selRef.current];
+      if (row) activate(row, ctrl, shift);
+      return;
+    }
+    if (k === "Tab") { e.preventDefault(); if (!e.repeat) completeSel(); return; }
+    if ((k === " " || e.code === "Space") && shift) { e.preventDefault(); if (!e.repeat) setPvOn((v) => !v); return; }
+    if (k === "Delete" && ctrl && shift) { e.preventDefault(); if (!e.repeat) forgetSel(); return; }
+    if (k === "Home") { if (ctrl) { e.preventDefault(); pick(0); } return; }
+    if (k === "End") { if (ctrl) { e.preventDefault(); pick(rowsRef.current.length - 1); } return; }
+    if (ctrl) {
+      if (lower === "c") { e.preventDefault(); if (!e.repeat) copySel(); return; }
+      if (lower === "p") { e.preventDefault(); if (!e.repeat) setPvOn((v) => !v); return; }
+      if (lower === "j") { e.preventDefault(); pick(selRef.current + 1); return; }
+      if (lower === "k") { e.preventDefault(); pick(selRef.current - 1); return; }
+      // Ctrl+A, Ctrl+V and the rest of the text editing keys stay native to the input.
+    }
+  };
+
+  const onRootDown = (e: React.MouseEvent) => {
+    const t = e.target as HTMLElement;
+    if (menu && !t.closest(".lmenu")) { menuSeq.current++; setMenu(null); }
+    if (e.button === 0 && !t.closest(".lq")) {
+      e.preventDefault(); // keep the caret in the search field
+      if (document.activeElement !== inputRef.current) inputRef.current?.focus();
+    }
+  };
+
+  const onWheel = (e: React.WheelEvent) => {
+    e.stopPropagation(); // never flip island pages from the Search page
+    if (menu) { menuSeq.current++; setMenu(null); }
+    const now = performance.now();
+    if (now - wheelAcc.current.t > 260) wheelAcc.current.acc = 0;
+    wheelAcc.current.t = now;
+    const d = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+    wheelAcc.current.acc += d;
+    const steps = Math.trunc(wheelAcc.current.acc / 100);
+    if (!steps) return;
+    wheelAcc.current.acc -= steps * 100;
+    pick(selRef.current + steps);
+  };
+
+  const shown = rows.slice(scroll, scroll + LMAX_ROWS);
+  const pinned = rows.filter((r) => r.value === "Pinned").length;
+  const header = !rows.length ? ""
+    : mode === "settings" ? "SETTINGS"
+    : mode === "help" ? "TIPS"
+    : mode === "recent" ? (pinned === rows.length ? "PINNED" : pinned > 0 ? "PINNED AND RECENT" : "RECENT")
+    : "";
+  const status = !TAURI ? ""
+    : mode === "windows" ? "Windows"
+    : mode === "path" ? "Browse"
+    : mode === "settings" ? "Settings"
+    : mode === "help" ? "Tips"
+    : !ready ? "Indexing\u2026"
+    : mode === "recent" ? "? for tips"
+    : "";
+  const placeholder = mode === "settings" ? "Filter settings" : "Search apps, files and settings";
+  const many = rows.length > LMAX_ROWS;
+  const thumbH = many ? Math.max(16, (LMAX_ROWS / rows.length) * 100) : 100;
+  const thumbTop = many && rows.length > LMAX_ROWS ? (scroll / (rows.length - LMAX_ROWS)) * (100 - thumbH) : 0;
+
+  return (
+    <div
+      ref={rootRef}
+      className={`sui ${pvOn ? "split" : ""}`}
+      onMouseDown={onRootDown}
+      onWheel={onWheel}
+      onKeyDown={onKey}
+      onContextMenu={(e) => { e.preventDefault(); if (document.activeElement !== inputRef.current) inputRef.current?.focus(); }}
+    >
+      <div className="lbar">
+        <span className="lsg" aria-hidden="true">{LG_SEARCH}</span>
+        <input
+          ref={inputRef}
+          className="lq"
+          type="text"
+          value={q}
+          placeholder={placeholder}
+          aria-label="Search apps, files and settings"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          onChange={(e) => changeQuery(e.target.value)}
+        />
+        <span className="lst">{status}</span>
+      </div>
+      <div className="lhd">{header}</div>
+      <div className="lbody">
+        <div className="llist">
+          {shown.map((row, vi) => {
+            const i = scroll + vi;
+            const on = i === sel;
+            const confirming = row.confirm && confirmUid === row.uid;
+            const sub = confirming ? `Press Enter again to ${row.title.toLowerCase()}` : row.subtitle;
+            const hint = row.value ? (on ? `${row.value}  \u21B5` : row.value) : on ? `${row.verb}  \u21B5` : row.kind;
+            const hintCls = row.value ? (on ? "lright on" : "lright") : on ? "lright" : "lright dim";
+            return (
+              <button
+                key={row.uid}
+                className={`lrow ${on ? "on" : ""}`}
+                // Hover selects only on real pointer movement (not when rows change under a still cursor).
+                onMouseMove={() => { if (!menuRef.current && selRef.current !== i) pick(i); }}
+                onClick={(e) => { if (!TAURI) return; activate(row, e.ctrlKey, e.shiftKey); }}
+                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, row, i); }}
+              >
+                <span className="licon" aria-hidden="true">{row.glyph ? row.glyph : row.shell ? <ShellIcon path={row.shell} /> : null}</span>
+                <span className="lcol">
+                  <span className={`ltitle ${row.hl.length ? "hl" : ""}`}>{row.hl.length ? hlTitle(row.title, row.hl) : row.title}</span>
+                  {sub && <span className={`lsub ${confirming ? "cf" : ""}`}>{sub}</span>}
+                </span>
+                <span className={hintCls}>{hint}</span>
+              </button>
+            );
+          })}
+          {!TAURI && <div className="lempty">Search apps, files and settings in the desktop app</div>}
+          {many && <div className="lsb"><b style={{ top: `${thumbTop}%`, height: `${thumbH}%` }} /></div>}
+        </div>
+        {pvOn && (
+          <div className="lprev">
+            {!pv ? (
+              <div className="lpmsg">{pvBusy ? "" : "No preview"}</div>
+            ) : (
+              <>
+                <div className="lparea">
+                  {pv.lines.length > 0 ? (
+                    <pre className="lptext">{pv.lines.join("\n")}</pre>
+                  ) : pv.dir && pv.children.length > 0 ? (
+                    <div className="lpdir">{pv.children.map((c, k) => <div key={k} className="lpchild">{c}</div>)}</div>
+                  ) : pv.image ? (
+                    <img className={`lpimg ${pv.thumbnail ? "thumb" : "ico"}`} src={pv.image} alt="" draggable={false} />
+                  ) : null}
+                </div>
+                <div className="lpinfo">
+                  <div className="lpname">{FILE_NAME(pv.path)}</div>
+                  {pv.dir
+                    ? <div className="lpmeta">{`Folder \u00B7 ${pv.child_count} items`}</div>
+                    : pv.size != null ? <div className="lpmeta">{`${EXT_OF(pv.path)} \u00B7 ${humanSize(pv.size)}`}</div> : null}
+                  {pv.modified && <div className="lpmeta">{`Modified ${pv.modified}`}</div>}
+                  <div className="lpmeta dim">{PARENT_DIR(pv.path)}</div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {menu && (
+        <div className="lmenu" style={{ left: menu.x, top: menu.y, width: LMENU_W }} onContextMenu={(e) => e.preventDefault()}>
+          {menu.rows.map((m, i) => m.sep
+            ? <div key={i} className="lsep" />
+            : (
+              <button
+                key={i}
+                className={`lmi ${i === menu.sel ? "on" : ""}`}
+                onMouseMove={() => setMenu((s) => s && s.sel !== i ? { ...s, sel: i } : s)}
+                onClick={() => runMenu(i)}
+              >
+                <span className="lmg" aria-hidden="true">{lmenuGlyph(m)}</span>
+                <span className="lml">{m.label}</span>
+                {m.shortcut && <span className="lmk">{m.shortcut}</span>}
+              </button>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const { media, art, setMedia, freeze } = useMedia();
   const tint = useTint(art);
   const { stt, setStt } = useStt();
   const [page, setPage] = useState(0);
   const [dir, setDir] = useState(0);
+  // After the Search page closes, stay collapsed until the pointer leaves and comes back.
+  const [dismissed, setDismissed] = useState(false);
   const [hover, setHover] = useState(false);
   const [pin, setPin] = useState(false); // tray "Settings" keeps the card open until the user is done
   const [edge, setEdge] = useState<Edge>("top");
@@ -714,7 +1321,8 @@ export default function App() {
     dbg(`fullscreen: ${fsApp} (${why})`);
   }, [fsApp, fsHide, fsTuck, pin, tm.done]);
   // The alarm must stay visible until Stop is pressed, so hovering does not open another page over it.
-  const expanded = (hover || pin) && !dragging && !tm.done;
+  // The Search page keeps the island open while it is in use, even if the pointer wanders off.
+  const expanded = ((hover && !dismissed) || pin || page === SEARCH_PAGE) && !dragging && !tm.done;
   // Hovering while dictating expands the full report; away from it, the compact island shows the words.
   const mode: Mode = tm.done ? "alarm" : stt.active && !expanded ? "listening" : expanded ? "expanded" : media ? "media" : timerActive ? "timer" : "idle";
   const modeRef = useRef(mode); modeRef.current = mode;
@@ -1075,6 +1683,7 @@ export default function App() {
   const down = (e: React.PointerEvent) => {
     const t = e.target as HTMLElement;
     if (TAURI || t.closest("button")) return;
+    if (t.closest(".sui")) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const sk = t.closest(".seek:not(.off)");
     if (sk) { skb.current = sk.getBoundingClientRect(); skid.current = (sk as HTMLElement).dataset.id; seekTo((e.clientX - skb.current.left) / skb.current.width, false, skid.current); return; }
@@ -1097,6 +1706,7 @@ export default function App() {
     let held = false; // the dictation mic is being held down in Hold mode
     let heldStarted = false; // this press actually started the session (it may not be active in state yet)
     let hand = false; // last cursor shape we pushed to the OS
+    let wasInside = false; // edge-detect the pointer entering the island (clears dismissed)
     const frac = (p: P) => (sk ? (p.x - orgRef.current.x - sk.left) / sk.width : 0);
     const onPtr = (p: P) => {
       // Rust parks the pointer far off-screen when a fullscreen app takes the mouse. That event is
@@ -1114,6 +1724,9 @@ export default function App() {
       // coordinates, which start at the overlay's top-left corner.
       const vx = p.x - orgRef.current.x, vy = p.y - orgRef.current.y;
       if (!d.current?.on) setHover(p.inside);
+      // Stay collapsed after the Search page closes until the pointer leaves and comes back.
+      if (!p.inside) { wasInside = false; setDismissed(false); }
+      else if (!wasInside) { wasInside = true; setDismissed(false); }
       // Keep the OS cursor honest even when WebView2 misses the element change: hand only over a
       // button or a seek bar, arrow everywhere else.
       const overHand = !!document.elementFromPoint(vx, vy)?.closest("button, .seek:not(.off)");
@@ -1121,10 +1734,12 @@ export default function App() {
       const f = fn.current;
       if (p.down && !active) {
         if (!p.inside) return;
-        active = true;
         const el = document.elementFromPoint(vx, vy);
         btn = el?.closest("button") as HTMLElement | null;
         const seek = !btn ? (el?.closest(".seek:not(.off)") as HTMLElement | null) : null;
+        // The Search page owns its own pointer input (wheel, text selection, context menu).
+        if (!btn && !seek && el?.closest(".sui")) return;
+        active = true;
         if (seek) { sk = seek.getBoundingClientRect(); skId = seek.dataset.id; seekFn.current(frac(p), false, skId); }
         else if (btn) {
           btn.classList.add("pressed");
@@ -1217,6 +1832,9 @@ export default function App() {
 
   const siri = mode === "listening";
   const glowTint = ambient ? tint : "";
+  // Search page close: back to the media page, collapsed until the pointer leaves and returns.
+  const closeSearch = () => { setDir(-1); setDismissed(true); setPage(0); };
+  const showPage = (n: number) => { setDir(n > page ? 1 : -1); setPage(n); };
   // scale from the point where the island touches the screen edge, like a tree growing out of it
   const origin = edge === "top" ? "50% 0%" : edge === "bottom" ? "50% 100%" : edge === "left" ? "0% 50%" : "100% 50%";
   const box = { x, y, width: w, height: h, scale, transformOrigin: origin };
@@ -1231,7 +1849,7 @@ export default function App() {
         className="shell"
         style={{ ...box, opacity: placed ? 1 : 0 }}
         onPointerDown={down} onPointerMove={mv} onPointerUp={up} onPointerCancel={up} onWheel={onWheel}
-        onPointerEnter={() => !TAURI && setHover(true)} onPointerLeave={() => !TAURI && setHover(false)}
+        onPointerEnter={() => { if (!TAURI) { setHover(true); setDismissed(false); } }} onPointerLeave={() => { if (!TAURI) { setHover(false); setDismissed(false); } }}
       >
         {/* concave fillets where the island meets the screen edge */}
         <motion.div className={`ears e-${edge}`} style={{ opacity: flat, ["--ear" as string]: ear }}><i className="ear a" /><i className="ear b" /></motion.div>
@@ -1425,6 +2043,11 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+              </motion.div>
+            )}
+            {mode === "expanded" && page === SEARCH_PAGE && (
+              <motion.div key="ex6" className="suiwrap" custom={dir} {...vp}>
+                <SearchPage dir={dir} onClose={closeSearch} onPage={showPage} />
               </motion.div>
             )}
           </AnimatePresence>

@@ -188,6 +188,10 @@
 - [x] make it as light as possible: the overlay window is the island's patch of screen now, not the
       whole desktop (530x446 instead of the monitor union)
 
+## Requests, as written (round 11)
+
+- [x] let's add exact same feature in windows dynamic island ,locate project , then move to it then add the same exact feature
+
 ## Notes
 
 - SonarCloud Code Analysis is a GitHub App check (`sonarqubecloud`), not a workflow in this repo.

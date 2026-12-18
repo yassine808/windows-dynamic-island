@@ -167,4 +167,60 @@ html, body, #root { margin: 0; height: 100%; background: transparent; overflow: 
 .stopbtn { height: 34px; padding: 0 18px; border: 0; border-radius: 17px; background: #fff; color: #000; font: 700 14px var(--font); flex: none; transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s; }
 .stopbtn.pressed, .stopbtn:active { transform: scale(0.94); opacity: 0.75; }
 
-@media (prefers-reduced-motion: reduce) { .bars.live i { animation: none; } .w { animation: none; } }
+/* search page (Heimdall launcher) */
+.suiwrap { position: absolute; inset: 0; }
+.sui { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 12px 22px 10px 20px; outline: none; box-sizing: border-box; }
+.lbar { display: flex; align-items: center; gap: 8px; height: 40px; flex: none; border-bottom: 1px solid rgba(255, 255, 255, 0.1); box-sizing: border-box; }
+.lsg { width: 20px; flex: none; text-align: center; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 15px; line-height: 1; color: rgba(255, 255, 255, 0.5); }
+.lq { flex: 1; min-width: 0; height: 32px; padding: 0; margin: 0; border: 0; outline: none; background: none; color: #fff; font: 500 15px var(--font); caret-color: #0a84ff; user-select: text; -webkit-user-select: text; }
+.stage .lq { cursor: text; }
+.lq::placeholder { color: rgba(255, 255, 255, 0.38); }
+.lst { flex: none; font-size: 11px; font-weight: 600; letter-spacing: 0.2px; color: rgba(255, 255, 255, 0.38); white-space: nowrap; }
+.lhd { height: 20px; flex: none; display: flex; align-items: flex-end; padding: 0 8px 4px 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.8px; color: rgba(255, 255, 255, 0.38); box-sizing: border-box; }
+.lbody { flex: 1; min-height: 0; display: flex; gap: 8px; margin-top: 2px; }
+.llist { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.lrow { display: flex; align-items: center; gap: 9px; width: 100%; height: 40px; flex: none; padding: 0 10px; margin: 0; border: 0; border-radius: 11px; background: none; color: #fff; text-align: left; font-family: var(--font); box-sizing: border-box; transition: background 0.15s; }
+.lrow.on { background: rgba(255, 255, 255, 0.13); }
+.lrow.pressed, .lrow:active { opacity: 0.66; }
+.licon { width: 24px; height: 24px; flex: none; display: grid; place-items: center; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 16px; line-height: 1; color: rgba(255, 255, 255, 0.62); }
+.lrow.on .licon { color: #fff; }
+.licon img { width: 22px; height: 22px; display: block; object-fit: contain; }
+.licon-ph { display: block; width: 22px; height: 22px; border-radius: 5px; background: rgba(255, 255, 255, 0.14); }
+.lcol { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ltitle { font-size: 13px; font-weight: 600; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+.ltitle.hl { color: rgba(255, 255, 255, 0.72); }
+.ltitle b { color: #fff; font-weight: 700; }
+.lsub { font-size: 11.5px; font-weight: 500; color: rgba(255, 255, 255, 0.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+.lsub.cf { color: #ff9f0a; }
+.lright { flex: none; max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; color: rgba(255, 255, 255, 0.55); font-variant-numeric: tabular-nums; }
+.lright.on { color: #fff; }
+.lright.dim { color: rgba(255, 255, 255, 0.32); }
+.sui.split .lright { display: none; }
+.lempty { padding: 14px 10px; font-size: 12.5px; color: rgba(255, 255, 255, 0.45); }
+.lsb { position: absolute; right: 0; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); pointer-events: none; }
+.lsb b { position: absolute; left: 0; width: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.42); }
+.lprev { width: 144px; flex: none; min-height: 0; display: flex; flex-direction: column; padding-left: 10px; border-left: 1px solid rgba(255, 255, 255, 0.1); box-sizing: border-box; }
+.lpmsg { margin: auto; font-size: 11.5px; color: rgba(255, 255, 255, 0.34); }
+.lparea { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; padding-bottom: 8px; }
+.lpimg { max-width: 100%; max-height: 108px; object-fit: contain; border-radius: 8px; }
+.lpimg.ico { max-width: 44px; max-height: 44px; }
+.lpimg.thumb { box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); }
+.lptext { width: 100%; height: 100%; margin: 0; padding: 8px 9px; border-radius: 9px; background: rgba(255, 255, 255, 0.06); color: rgba(255, 255, 255, 0.62); font: 500 11px ui-monospace, "Cascadia Mono", Consolas, monospace; line-height: 1.36; white-space: pre; overflow: hidden; box-sizing: border-box; }
+.lpdir { width: 100%; max-height: 100%; overflow: hidden; display: flex; flex-direction: column; gap: 3px; }
+.lpchild { font-size: 11.5px; font-weight: 500; color: rgba(255, 255, 255, 0.58); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lpinfo { flex: none; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lpname { font-size: 13px; font-weight: 600; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lpmeta { font-size: 11px; font-weight: 500; color: rgba(255, 255, 255, 0.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lpmeta.dim { color: rgba(255, 255, 255, 0.34); }
+.lmenu { position: absolute; z-index: 5; padding: 6px; box-sizing: border-box; border-radius: 14px; background: rgba(29, 30, 35, 0.98); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1), 0 14px 36px rgba(0, 0, 0, 0.55); display: flex; flex-direction: column; animation: lmenuIn 0.16s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes lmenuIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.lmi { display: flex; align-items: center; gap: 9px; width: 100%; height: 34px; flex: none; padding: 0 10px; margin: 0; border: 0; border-radius: 9px; background: none; color: rgba(255, 255, 255, 0.9); font: 500 12.5px var(--font); text-align: left; box-sizing: border-box; }
+.lmi.on { background: rgba(255, 255, 255, 0.085); color: #fff; }
+.lmi.pressed, .lmi:active { opacity: 0.66; }
+.lmg { width: 18px; flex: none; text-align: center; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 13px; line-height: 1; color: rgba(255, 255, 255, 0.72); }
+.lmi.on .lmg { color: #fff; }
+.lml { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lmk { flex: none; font-size: 11px; color: rgba(255, 255, 255, 0.4); font-variant-numeric: tabular-nums; }
+.lsep { height: 1px; flex: none; margin: 4px 6px; background: rgba(255, 255, 255, 0.1); }
+
+@media (prefers-reduced-motion: reduce) { .bars.live i { animation: none; } .w { animation: none; } .lmenu { animation: none; } }
